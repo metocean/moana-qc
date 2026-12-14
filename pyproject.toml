@@ -1,17 +1,42 @@
 [project]
 name = "moana-qc"
 version = "0.1.0"
-description = "Add your description here"
+description = "Moana oceanographic quality control functions"
 readme = "README.md"
 authors = [
     { name = "Jeff Jackson", email = "77329132+jeff-jackson-dfo@users.noreply.github.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
 
-[project.scripts]
-moana-qc = "moana_qc:main"
+dependencies = [
+    "numpy",
+    "pandas",
+    "scipy",
+    "xarray",
+    "netCDF4",
+    "pyyaml",
+    "geopandas",
+    "shapely",
+    "requests",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "build",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "ops_qc"
+module-root = ""
+
+wheel-exclude = [
+    "**/.DS_Store",
+    "ops_qc/tests/**",
+    "**/*.ipynb",
+]
