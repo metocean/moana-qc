@@ -1,7 +1,7 @@
 import io
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -66,7 +66,7 @@ class MangopareStandardReader:
         self.logger = logger
 
         self.global_attrs = {
-            "date_quality_controlled": datetime.now(tz=UTC)
+            "date_quality_controlled": datetime.now()
             .astimezone()
             .strftime("%Y-%m-%dT%H:%M:%S %z"),
             "quality_control_repository": "https://github.com/metocean/moana-qc",
@@ -254,52 +254,53 @@ class MangopareMetadataReader:
     def __init__(
         self,
         metafile="/data/obs/mangopare/incoming/Fisherman_details/Trial_fisherman_database.csv",
-        username=str | None,
-        token=str | None,
+        username: str | None = None,
+        token: str | None = None,
         dateformat="%Y%m%dT%H%M%S",
         gear_class=gear_class_dict,
-        logger=logging,
+        logger: logging.Logger | None = None,
     ):
         self.metafile = metafile
         self.username = username
         self.token = token
         self.dateformat = dateformat
         self.gear_class = gear_class
-        self.logger = logger
+        self.logger = logger or logging.getLogger(__name__)
 
+    def _load_fisher_metadata(self):
+        """
+        Read fisher metadata csv file provided by Zebra-Tech either from
+        github or csv file path
+        """
+        date_cols = ["Date supplied", "Date returned"]
 
-def _load_fisher_metadata(self):
-    """
-    Read fisher metadata csv file provided by Zebra-Tech either from
-    github or csv file path
-    """
-    date_cols = ["Date supplied", "Date returned"]
+        try:
+            source: str | io.StringIO
+            read_kwargs: dict = {"on_bad_lines": "skip"}
 
-    try:
-        source: str | io.StringIO
-        read_kwargs: dict = {"on_bad_lines": "skip"}
+            if "raw.githubusercontent.com" in self.metafile:
+                with requests.Session() as github_session:
+                    if self.username and self.token:
+                        github_session.auth = (self.username, self.token)
+                    response = github_session.get(self.metafile, timeout=30)
+                    response.raise_for_status()
+                source = io.StringIO(response.text)
+            else:
+                source = self.metafile
+                read_kwargs["encoding_errors"] = "replace"
 
-        if "raw.githubusercontent.com" in self.metafile:
-            with requests.Session() as github_session:
-                if self.username and self.token:
-                    github_session.auth = (self.username, self.token)
-                response = github_session.get(self.metafile, timeout=30)
-                response.raise_for_status()
-            source = io.StringIO(response.text)
-        else:
-            source = self.metafile
-            read_kwargs["encoding_errors"] = "replace"
+            df = pd.read_csv(source, **read_kwargs)
 
-        df = pd.read_csv(source, **read_kwargs)
+            for col in date_cols:
+                df[col] = pd.to_datetime(df[col], dayfirst=True)
 
-        for col in date_cols:
-            df[col] = pd.to_datetime(df[col], dayfirst=True)
+            self.fisher_metadata = df
 
-        self.fisher_metadata = df
-
-    except Exception:
-        self.logger.exception(f"Could not load fisher metadata from {self.metafile}")
-        raise
+        except Exception:
+            self.logger.exception(
+                f"Could not load fisher metadata from {self.metafile}"
+            )
+            raise
 
     def _format_fisher_metadata(self):
         """
@@ -315,9 +316,9 @@ def _load_fisher_metadata(self):
                 self.fisher_metadata.loc[
                     self.fisher_metadata["Fishing method"] == gvessel, "Gear Class"
                 ] = gclass
-            self.fisher_metadata["Date returned"].replace(
-                {pd.NaT: datetime.now(tz=UTC)}, inplace=True
-            )
+            self.fisher_metadata["Date returned"] = self.fisher_metadata[
+                "Date returned"
+            ].fillna(pd.Timestamp.now())
         except Exception:
             self.logger.exception(
                 f"Could not load fisher metadata from {self.metafile}"
