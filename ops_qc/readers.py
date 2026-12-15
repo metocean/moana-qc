@@ -8,7 +8,6 @@ import pandas as pd
 import requests
 
 import ops_qc
-from ops_qc.utils import catch
 
 gear_class_dict = {
     "Bottom trawl": "mobile",
@@ -119,9 +118,9 @@ class MangopareStandardReader:
             )
             # if duplicate datetimes, only keep first
             self.df = self.df.drop_duplicates(subset=["DATETIME"], keep="first")
-            self.df["TEMPERATURE"] = [
-                catch(lambda: float(t)) for t in self.df["TEMPERATURE"]
-            ]
+            self.df["TEMPERATURE"] = pd.to_numeric(
+                self.df["TEMPERATURE"], errors="coerce"
+            )
             # Convert 0 lat/lon to nan, since 0 is bad value, but don't drop
             self.df["LONGITUDE"] = self.df["LONGITUDE"].replace(0, np.nan)
             self.df["LATITUDE"] = self.df["LATITUDE"].replace(0, np.nan)
@@ -255,8 +254,8 @@ class MangopareMetadataReader:
     def __init__(
         self,
         metafile="/data/obs/mangopare/incoming/Fisherman_details/Trial_fisherman_database.csv",
-        username=None,
-        token=None,
+        username=str | None,
+        token=str | None,
         dateformat="%Y%m%dT%H%M%S",
         gear_class=gear_class_dict,
         logger=logging,
