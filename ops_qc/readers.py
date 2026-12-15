@@ -1,17 +1,31 @@
+import io
+import logging
+import re
+from datetime import UTC, datetime
+
 import numpy as np
 import pandas as pd
-from datetime import datetime
-import logging
-import subprocess
-import io
-import re
 import requests
 
 import ops_qc
 from ops_qc.utils import catch
 
+gear_class_dict = {
+    "Bottom trawl": "mobile",
+    "Potting": "stationary",
+    "Long lining": "mobile",
+    "Trawling": "mobile",
+    "Midwater trawl": "mobile",
+    "Purse seine netting": "mobile",
+    "Bottom trawling": "mobile",
+    "Research": "mobile",
+    "Education": "mobile",
+    "Bottom long line": "mobile",
+    "Waka": "mobile",
+}
 
-class MangopareStandardReader(object):
+
+class MangopareStandardReader:
     """
     Read Mangopare temperature and pressure data for applying quality control.
     Right now this is all done using pandas dataframes for consistency with
@@ -53,7 +67,7 @@ class MangopareStandardReader(object):
         self.logger = logger
 
         self.global_attrs = {
-            "date_quality_controlled": datetime.utcnow()
+            "date_quality_controlled": datetime.now(tz=UTC)
             .astimezone()
             .strftime("%Y-%m-%dT%H:%M:%S %z"),
             "quality_control_repository": "https://github.com/metocean/moana-qc",
@@ -74,11 +88,9 @@ class MangopareStandardReader(object):
                 on_bad_lines="error",
                 float_precision="round_trip",
             )
-        except Exception as exc:
-            self.logger.error(
-                "Could not read csv file {} due to {}".format(self.filename, exc)
-            )
-            raise type(exc)(f"Could not read csv file due to: {exc}")
+        except Exception:
+            self.logger.exception(f"Could not read csv file {self.filename} due")
+            raise
 
     def _format_df_data(self):
         """
@@ -87,9 +99,8 @@ class MangopareStandardReader(object):
         only keeps first one.
         """
         try:
-            depth_col = [
-                col for col in self.df.columns if ("Depth" or "Pressure") in col
-            ]
+            DEPTH_COLUMNS = ["Depth", "Pressure"]
+            depth_col = [col for col in self.df.columns if col in DEPTH_COLUMNS]
             if len(depth_col) == 1:
                 self.df.rename(
                     columns={
@@ -102,9 +113,7 @@ class MangopareStandardReader(object):
                     inplace=True,
                 )
             else:
-                self.logger.error(
-                    "Column name not recognized in {}".format(self.filename)
-                )
+                self.logger.error(f"Column name not recognized in {self.filename}")
             self.df["DATETIME"] = pd.to_datetime(
                 self.df["DATETIME"], format=self.dateformat, errors="coerce"
             )
@@ -117,11 +126,9 @@ class MangopareStandardReader(object):
             self.df["LONGITUDE"] = self.df["LONGITUDE"].replace(0, np.nan)
             self.df["LATITUDE"] = self.df["LATITUDE"].replace(0, np.nan)
 
-        except Exception as exc:
-            self.logger.error(
-                "Formatting of data failed for {}: {}".format(self.filename, exc)
-            )
-            raise type(exc)(f"Could not format dataframe due to: {exc}")
+        except Exception:
+            self.logger.exception(f"Formatting of data failed for {self.filename}")
+            raise
 
     def _convert_df_to_ds(self):
         """
@@ -135,11 +142,9 @@ class MangopareStandardReader(object):
         try:
             self.df = self.df.set_index(["DATETIME"])
             self.ds = self.df.to_xarray().set_coords(["LATITUDE", "LONGITUDE"])
-        except Exception as exc:
-            self.logger.error(
-                "Could not convert df to ds for {}: {}".format(self.filename, exc)
-            )
-            raise type(exc)(f"Could not convert df to ds in file read due to: {exc}")
+        except Exception:
+            self.logger.exception(f"Could not convert df to ds for {self.filename}")
+            raise
 
     def _identify_sensor_resets(self):
         """
@@ -171,12 +176,11 @@ class MangopareStandardReader(object):
                 self.global_attrs["reset_codes_index"] = ", ".join(
                     str(x) for x in found_reset_codes_index
                 )
-        except Exception as exc:
-            self.logger.error(
-                "Unable to calculate sensor resets for {}: {}".format(
-                    self.filename, exc
-                )
+        except Exception:
+            self.logger.exception(
+                f"Unable to calculate sensor resets for {self.filename}"
             )
+            raise
 
     def _calc_header_rows(self, default_skiprows=13):
         """
@@ -190,51 +194,47 @@ class MangopareStandardReader(object):
                     data = row_data.split(",")
                     if data[0] == self.startstring:
                         start_line = line_num
-        except Exception as exc:
+        except Exception:
             # if it can't calculate the line to start at, use the default
             # will probably fail though
             if not start_line:
                 start_line = default_skiprows
-            self.logger.error(
-                "Could not calculate number of header rows, attempting to use default of {}: {}".format(
-                    start_line, exc
-                )
+            self.logger.exception(
+                f"Could not calculate number of header rows, attempting to use default of {start_line}"
             )
+            raise
+
         return start_line
 
     def _load_global_attributes(self):
         # Add attributes from csv file header
         try:
-            f = open(self.filename)
-            for _ in range(self.start_line):
-                row = f.readline().split(",")
-                attr_name = row[0]
-                # extract units from attr_name and
-                # append to attr_val
-                res = re.findall(r"\(.*?\)", attr_name)
-                if not res:
-                    res = ""
-                else:
-                    res = " " + res[0]
-                if attr_name == "Cellular upload position":
-                    attr_val = str(row[1].strip()) + ", " + str(row[2].strip())
-                else:
-                    attr_val = str(row[1].strip()) + res
-                # remove 'illegal' characters
-                attr_name = re.sub("[\(\[].*?[\)\]]", "", attr_name).strip()
-                attr_name = re.sub(" ", "_", attr_name).lower()
-                self.ds.attrs[attr_name] = attr_val
-            for name, value in self.global_attrs.items():
-                self.ds.attrs[name] = value
-        except Exception as exc:
-            self.logger.error(
-                "Could not load global attributes for {} due to {}".format(
-                    self.filename, exc
-                )
+            with open(self.filename) as f:
+                for _ in range(self.start_line):
+                    row = f.readline().split(",")
+                    attr_name = row[0]
+                    # extract units from attr_name and
+                    # append to attr_val
+                    res = re.findall(r"\(.*?\)", attr_name)
+                    if not res:
+                        res = ""
+                    else:
+                        res = " " + res[0]
+                    if attr_name == "Cellular upload position":
+                        attr_val = str(row[1].strip()) + ", " + str(row[2].strip())
+                    else:
+                        attr_val = str(row[1].strip()) + res
+                    # remove 'illegal' characters
+                    attr_name = re.sub(r"[\(\[].*?[\)\]]", "", attr_name).strip()
+                    attr_name = re.sub(" ", "_", attr_name).lower()
+                    self.ds.attrs[attr_name] = attr_val
+                for name, value in self.global_attrs.items():
+                    self.ds.attrs[name] = value
+        except Exception:
+            self.logger.exception(
+                f"Could not load global attributes for {self.filename}"
             )
-            raise type(exc)(
-                f"Could not load global attributes during data file read due to: {exc}"
-            )
+            raise
 
     def run(self):
         # read file based on self.filetype
@@ -246,7 +246,7 @@ class MangopareStandardReader(object):
         return self.ds
 
 
-class MangopareMetadataReader(object):
+class MangopareMetadataReader:
     """
     Read Mangopare fisher metadata in order to classify gear and
     to assign email addresses to Mangopare serial number.
@@ -255,22 +255,10 @@ class MangopareMetadataReader(object):
     def __init__(
         self,
         metafile="/data/obs/mangopare/incoming/Fisherman_details/Trial_fisherman_database.csv",
-        username=[],
-        token=[],
+        username=None,
+        token=None,
         dateformat="%Y%m%dT%H%M%S",
-        gear_class={
-            "Bottom trawl": "mobile",
-            "Potting": "stationary",
-            "Long lining": "mobile",
-            "Trawling": "mobile",
-            "Midwater trawl": "mobile",
-            "Purse seine netting": "mobile",
-            "Bottom trawling": "mobile",
-            "Research": "mobile",
-            "Education": "mobile",
-            "Bottom long line": "mobile",
-            "Waka": "mobile",
-        },
+        gear_class=gear_class_dict,
         logger=logging,
     ):
         self.metafile = metafile
@@ -280,33 +268,39 @@ class MangopareMetadataReader(object):
         self.gear_class = gear_class
         self.logger = logger
 
-    def _load_fisher_metadata(self):
-        """
-        Read fisher metadata csv file provided by Zebra-Tech either from
-        github or csv file path
-        """
-        try:
-            if "raw.githubusercontent.com" in self.metafile:
-                github_session = requests.Session()
-                github_session.auth = (self.username, self.token)
-                download = github_session.get(self.metafile).content
-                self.fisher_metadata = pd.read_csv(
-                    io.StringIO(download.decode("utf-8")),
-                    on_bad_lines="skip",
-                    parse_dates=["Date supplied", "Date returned"],
-                    date_parser=lambda x: pd.to_datetime(x, dayfirst=True),
-                )
-            else:
-                self.fisher_metadata = pd.read_csv(
-                    io.open(self.metafile, errors="replace"),
-                    on_bad_lines='skip',
-                    parse_dates=["Date supplied", "Date returned"],
-                    date_parser=lambda x: pd.to_datetime(x, dayfirst=True),
-                )
-        except Exception as exc:
-            self.logger.error(
-                "Could not load fisher metadata from {}: {}".format(self.metafile, exc)
-            )
+
+def _load_fisher_metadata(self):
+    """
+    Read fisher metadata csv file provided by Zebra-Tech either from
+    github or csv file path
+    """
+    date_cols = ["Date supplied", "Date returned"]
+
+    try:
+        source: str | io.StringIO
+        read_kwargs: dict = {"on_bad_lines": "skip"}
+
+        if "raw.githubusercontent.com" in self.metafile:
+            with requests.Session() as github_session:
+                if self.username and self.token:
+                    github_session.auth = (self.username, self.token)
+                response = github_session.get(self.metafile, timeout=30)
+                response.raise_for_status()
+            source = io.StringIO(response.text)
+        else:
+            source = self.metafile
+            read_kwargs["encoding_errors"] = "replace"
+
+        df = pd.read_csv(source, **read_kwargs)
+
+        for col in date_cols:
+            df[col] = pd.to_datetime(df[col], dayfirst=True)
+
+        self.fisher_metadata = df
+
+    except Exception:
+        self.logger.exception(f"Could not load fisher metadata from {self.metafile}")
+        raise
 
     def _format_fisher_metadata(self):
         """
@@ -323,12 +317,13 @@ class MangopareMetadataReader(object):
                     self.fisher_metadata["Fishing method"] == gvessel, "Gear Class"
                 ] = gclass
             self.fisher_metadata["Date returned"].replace(
-                {pd.NaT: datetime.utcnow()}, inplace=True
+                {pd.NaT: datetime.now(tz=UTC)}, inplace=True
             )
-        except Exception as exc:
-            self.logger.error(
-                "Could not load fisher metadata from {}: {}".format(self.metafile, exc)
+        except Exception:
+            self.logger.exception(
+                f"Could not load fisher metadata from {self.metafile}"
             )
+            raise
 
     def run(self):
         # read file based on self.filetype
@@ -336,8 +331,6 @@ class MangopareMetadataReader(object):
             self._load_fisher_metadata()
             self._format_fisher_metadata()
             return self.fisher_metadata
-        except Exception as exc:
-            self.logger.error(
-                "Could not load data from {}: {}".format(self.metafile, exc)
-            )
-            raise type(exc)(f"Could not load data for {self.metafile} due to: {exc}")
+        except Exception:
+            self.logger.exception(f"Could not load data from {self.metafile}")
+            raise
